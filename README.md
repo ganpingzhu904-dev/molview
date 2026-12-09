@@ -2,6 +2,8 @@
 
 单文件、零依赖的 WebGL2 分子结构查看与分析工具。双击 `index.html` 就能用，断网也能看内置结构。
 
+在线版：<https://ganpingzhu904-dev.github.io/molview/>
+
 ![MolView 预览](preview.png)
 
 ## 功能
