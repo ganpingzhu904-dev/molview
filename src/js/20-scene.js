@@ -19,16 +19,20 @@ const opt={scheme:'chain',stick:1,sph:1,fog:.45,surfOp:1,hb:false,auto:true,mode
 let sData=new Float32Array(0), cData=new Float32Array(0), dData=new Float32Array(0), nS=0, nC=0, nD=0, drawMeshes=[];
 let dirty=true, stats={}, carbonCol=hex('#cbd5e1');
 
-function addObject(text,name){
-  const p=parsePDB(text);
-  if(!p.atoms.length) throw new Error('没有解析到 ATOM/HETATM 记录');
+/* add a finished structure (from any parser) to the scene */
+function addStructure(p,name){
+  if(!p||!p.atoms.length) throw new Error('没有解析到原子记录');
   const n=p.atoms.length;
   if(n>80000) throw new Error('原子数超过 80,000，建议先截取结构域');
-  let nm=(name||p.info.id||'结构').replace(/\.(pdb|ent|txt)$/i,'');
+  let total=n; for(const x of scene.objs) total+=x.atoms.length;
+  if(total>400000) throw new Error('场景里的原子总数超过 40 万，请先移除一些对象');
+  let nm=name||p.info.id||'结构';
+  for(let i=0;i<2;i++) nm=nm.replace(/\.(pdb|ent|txt|cif|mmcif|pdbqt|sdf|mol|mol2|mae|gz)$/i,'');
+  if(!nm) nm='结构';
   const base=nm; let k=2;
   while(scene.objs.some(o=>o.name===nm)) nm=base+' ('+(k++)+')';
   const o={name:nm,info:p.info,atoms:p.atoms,residues:p.residues,comps:p.comps,
-    bonds:computeBonds(p.atoms),hbonds:computeHBonds(p.atoms,p.residues),
+    bonds:p.bonds||computeBonds(p.atoms),hbonds:computeHBonds(p.atoms,p.residues),
     gid0:scene.gidNext,hidden:new Uint8Array(n),repOv:new Uint8Array(n),col:new Float32Array(n*3),colSet:new Uint8Array(n),
     visible:true,meshCache:new Map(),orig:null,chainCol:{},bmin:1e9,bmax:-1e9};
   scene.gidNext+=n;
@@ -46,6 +50,7 @@ function addObject(text,name){
   scene.objs.push(o);
   return o;
 }
+function addObject(text,name){ return addStructure(parseAny(text,name).models[0],name); }
 function removeObject(o){
   const i=scene.objs.indexOf(o); if(i<0) return;
   scene.objs.splice(i,1);
@@ -119,7 +124,7 @@ function rebuild(){
     for(let i=0;i<n;i++) rep[i]=effRep(o,i);
     for(let i=0;i<n;i++){
       const r=rep[i]; if(r!==2&&r!==4) continue;
-      const a=A[i]; S.push(a.x,a.y,a.z,r===4?EL[a.el].vdw*vr*(a.kind===3?.5:1):sr,g0+i);
+      const a=A[i]; S.push(a.x,a.y,a.z,r===4?elInfo(a.el).vdw*vr*(a.kind===3?.5:1):sr,g0+i);
     }
     for(const bd of o.bonds){
       const i=bd[0], j=bd[1], ri=rep[i], rj=rep[j];
@@ -227,7 +232,7 @@ function pick(cx,cy){
       const A=m.o.atoms, H=m.o.hidden;
       for(const ai of m.atoms){
         if(H[ai]) continue;
-        const a=A[ai], t=raySphere(o,d,a.x,a.y,a.z,EL[a.el].vdw);
+        const a=A[ai], t=raySphere(o,d,a.x,a.y,a.z,elInfo(a.el).vdw);
         if(t>0&&t<bt&&ok(t)){ bt=t; best=m.o.gid0+ai; }
       }
       continue;

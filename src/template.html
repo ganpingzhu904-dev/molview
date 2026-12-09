@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235eead4'/%3E%3Cstop offset='.5' stop-color='%23818cf8'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3C/svg%3E">
 <title>MolView · 单文件 WebGL 分子查看器</title>
-<meta name="description" content="单文件 WebGL2 分子查看器：cartoon/sticks/lines/spheres/surface、多对象、配体、选择与标色、距离/角度/二面角、结构叠合、剖切截图。">
+<meta name="description" content="单文件 WebGL2 分子查看器：支持 PDB、mmCIF、PDBQT、SDF、MOL2、MAE；卡通/球棍/线/球/表面、多对象、配体、选择与标色、距离/角度/二面角、结构叠合、剖切截图。">
 <style>
 :root{
   color-scheme:dark;
@@ -191,7 +191,7 @@ select.full{width:100%;background:var(--panel-solid);border:1px solid var(--line
       <button class="btn sm" id="btnAF">AlphaFold</button>
     </div>
     <button class="btn sm" id="btnOpen">打开文件…</button>
-    <input type="file" id="fileInput" accept=".pdb,.ent,.txt" multiple hidden>
+    <input type="file" id="fileInput" accept=".pdb,.ent,.txt,.cif,.mmcif,.pdbqt,.sdf,.mol,.mol2,.mae,.gz" multiple hidden>
     <button class="btn sm" id="btnShot">截图</button>
     <button class="btn icon" id="btnTheme" aria-label="切换主题" title="切换主题 (T)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -342,7 +342,7 @@ select.full{width:100%;background:var(--panel-solid);border:1px solid var(--line
     </section>
 
     <div class="tip" id="tip" hidden></div>
-    <div class="drop" id="drop" hidden><div>松开以载入 PDB 文件（可多选）</div></div>
+    <div class="drop" id="drop" hidden><div>松开以载入结构文件（PDB / CIF / PDBQT / SDF / MOL2 / MAE，可多选）</div></div>
     <div class="fallback" id="fallback" hidden>这个页面需要 WebGL2。<br>请换用较新的 Chrome / Edge / Firefox / Safari，或在浏览器设置里打开硬件加速。</div>
   </main>
 </div>

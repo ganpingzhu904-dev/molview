@@ -49,12 +49,23 @@ const SS_NAME={H:'螺旋',E:'折叠',C:'无规卷曲'};
 const CHAIN_COL=[[0.38,0.65,0.98],[0.98,0.75,0.14],[0.37,0.92,0.83],[0.96,0.45,0.71],[0.65,0.55,0.98],[0.98,0.57,0.24],[0.58,0.64,0.72],[0.74,0.9,0.35]];
 const KIND_NAME=['蛋白/核酸','配体','水','离子'];
 
-/* ================= PDB parser ================= */
-function parsePDB(text){
-  const atoms=[],residues=[],helix=[],sheet=[];
-  const info={id:'',title:'',classification:'',method:'',resolution:'',organism:'',deposit:''};
-  const resKey=new Map();
-  let modelDone=false;
+/* ================= elements ================= */
+const ZSYM=('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og').split(' ');
+const ZS=new Set(ZSYM.map(s=>s.toUpperCase()));
+const isElement=s=>!!s&&ZS.has(s);
+const ELX={cov:1.5,vdw:1.9,col:'#9ca3af'};      /* fallback for elements without a tuned radius */
+const elInfo=el=>EL[el]||ELX;
+const mkInfo=()=>({id:'',title:'',classification:'',method:'',resolution:'',organism:'',deposit:''});
+
+/* AutoDock atom types (columns 78-79 of PDBQT) -> element. "NA" is a nitrogen acceptor here, not sodium. */
+const AD_TYPE={C:'C',A:'C',N:'N',NA:'N',NS:'N',O:'O',OA:'O',OS:'O',S:'S',SA:'S',H:'H',HD:'H',HS:'H',F:'F',P:'P',I:'I',CL:'CL',BR:'BR',MG:'MG',ZN:'ZN',CA:'CA',FE:'FE',MN:'MN',SI:'SI',B:'B',SE:'SE'};
+
+/* ================= PDB / PDBQT parser (fixed columns) ================= */
+function parsePDBModels(text,isPdbqt){
+  const models=[];
+  let atoms=[],residues=[],helix=[],sheet=[],info=mkInfo(),resKey=new Map(),modelDone=false;
+  const flush=()=>{ if(atoms.length) models.push({atoms,residues,helix,sheet,info}); };
+  const reset=()=>{ atoms=[];residues=[];helix=[];sheet=[];info=mkInfo();resKey=new Map(); };
   for(const ln of text.split(/\r?\n/)){
     const rec=ln.slice(0,6);
     if(rec==='ATOM  '||rec==='HETATM'){
@@ -62,12 +73,14 @@ function parsePDB(text){
       const alt=ln[16]; if(alt!==' '&&alt!=='A'&&alt!=='1') continue;
       const resName=ln.slice(17,20).trim();
       let el=ln.slice(76,78).trim().toUpperCase();
-      if(!EL[el]) el=ln.slice(12,14).replace(/[0-9]/g,'').trim().toUpperCase().slice(0,1);
-      if(!EL[el]) el='C';
+      /* PDBQT: the AutoDock atom type sits in columns 78-79 (OA, HD, NA, CL ...; "A" is an aromatic carbon) */
+      if(isPdbqt){ const ad=AD_TYPE[ln.slice(77,79).trim().toUpperCase()]; if(ad) el=ad; }
+      if(!isElement(el)){ const g=ln.slice(12,14).replace(/[0-9]/g,'').trim().toUpperCase().slice(0,1); el=isElement(g)?g:'C'; }
       const x=parseFloat(ln.slice(30,38)),y=parseFloat(ln.slice(38,46)),z=parseFloat(ln.slice(46,54));
       if(!isFinite(x+y+z)) continue;
-      const chain=ln[21]||'A', resSeq=parseInt(ln.slice(22,26),10), iCode=ln[26]||' ';
-      const het=rec==='HETATM';
+      const chain=(ln[21]&&ln[21]!==' ')?ln[21]:'A', resSeq=parseInt(ln.slice(22,26),10)||0, iCode=ln[26]||' ';
+      /* docking files write ligands, ions and waters as ATOM records: anything that is not a standard residue is "het" */
+      const het=rec==='HETATM'||(isPdbqt&&!AA1[resName]&&!NUC1[resName]);
       const key=chain+'|'+resSeq+'|'+iCode+'|'+resName+'|'+het;
       let ri=resKey.get(key);
       if(ri===undefined){ri=residues.length;resKey.set(key,ri);residues.push({chain,resSeq,iCode,resName,ss:'C',atoms:[],het,kind:0})}
@@ -75,8 +88,8 @@ function parsePDB(text){
       atoms.push({idx,name:ln.slice(12,16).trim(),resName,chain,resSeq,iCode,el,x,y,z,b:parseFloat(ln.slice(60,66))||0,het,res:ri});
       residues[ri].atoms.push(idx);
     }
-    else if(rec==='MODEL '){if(atoms.length) modelDone=true}
-    else if(rec==='ENDMDL'){modelDone=true}
+    else if(rec==='MODEL '){ if(atoms.length){ flush(); reset(); } modelDone=false; }
+    else if(rec==='ENDMDL'){ modelDone=true; if(!isPdbqt) break; }
     else if(rec==='HELIX '){const m=ln.match(/^HELIX\s+\d+\s+\S+\s+(\S{1,3})\s+(\S)\s+(-?\d+)\s+(\S{1,3})\s+(\S)\s+(-?\d+)/); if(m) helix.push({chain:m[2],from:+m[3],to:+m[6]})}
     else if(rec==='SHEET '){const m=ln.match(/^SHEET\s+\d+\s+\S+\s+\d+\s+(\S{1,3})\s+(\S)\s+(-?\d+)\s+(\S{1,3})\s+(\S)\s+(-?\d+)/); if(m) sheet.push({chain:m[2],from:+m[3],to:+m[6]})}
     else if(rec==='HEADER'){info.classification=ln.slice(10,50).trim();info.deposit=ln.slice(50,59).trim();info.id=ln.slice(62,66).trim()}
@@ -85,10 +98,20 @@ function parsePDB(text){
     else if(rec==='REMARK'){if(ln.slice(7,10).trim()==='2'&&/RESOLUTION/.test(ln)&&!info.resolution){const m=ln.match(/RESOLUTION\.\s+([\d.]+)/); if(m) info.resolution=m[1]}}
     else if(rec==='SOURCE'){const m=ln.match(/ORGANISM_SCIENTIFIC:\s*(.+?);?\s*$/); if(m&&!info.organism) info.organism=m[1].trim()}
   }
-  // secondary structure + per-residue helpers
+  flush();
+  return models;
+}
+function parsePDB(text){ const m=parsePDBModels(text,false)[0]; return m?finishStructure(m.atoms,m.residues,m):null; }
+
+/* shared tail of every parser: secondary structure, per-residue helpers, components.
+   helix/sheet use (chain, resSeq) ranges; lhelix/lsheet use mmCIF label (asym_id, seq_id) ranges. */
+function finishStructure(atoms,residues,o){
+  o=o||{};
+  const helix=o.helix||[], sheet=o.sheet||[], lhelix=o.lhelix||[], lsheet=o.lsheet||[], info=o.info||mkInfo();
+  const hit=(list,ch,seq)=>{ for(const h of list) if(h.chain===ch&&seq>=h.from&&seq<=h.to) return true; return false; };
   for(const r of residues){
-    for(const h of helix) if(r.chain===h.chain&&r.resSeq>=h.from&&r.resSeq<=h.to){r.ss='H';break}
-    if(r.ss==='C') for(const s of sheet) if(r.chain===s.chain&&r.resSeq>=s.from&&r.resSeq<=s.to){r.ss='E';break}
+    r.ss=hit(helix,r.chain,r.resSeq)?'H':hit(sheet,r.chain,r.resSeq)?'E':'C';
+    if(r.ss==='C'&&r.lchain!==undefined&&isFinite(r.lseq)) r.ss=hit(lhelix,r.lchain,r.lseq)?'H':hit(lsheet,r.lchain,r.lseq)?'E':'C';
     let cx=0,cy=0,cz=0,bs=0;
     r.ca=-1; r.n=-1; r.c=-1; r.o=-1;
     for(const ai of r.atoms){
@@ -126,7 +149,7 @@ function parsePDB(text){
     resComp[ri]=ci; comps[ci].res.push(ri);
     for(const ai of r.atoms){comps[ci].atoms.push(ai); atoms[ai].comp=ci; atoms[ai].kind=kind}
   }
-  return {atoms,residues,comps,resComp,info};
+  return {atoms,residues,comps,resComp,info,bonds:o.bonds||null};
 }
 
 /* ================= geometry ================= */
@@ -138,13 +161,13 @@ function computeBonds(atoms){
     let arr=grid.get(k); if(!arr){arr=[];grid.set(k,arr)} arr.push(i);
   }
   for(let i=0;i<n;i++){
-    const a=atoms[i], ca=EL[a.el].cov, ix=Math.floor(a.x/cell), iy=Math.floor(a.y/cell), iz=Math.floor(a.z/cell);
+    const a=atoms[i], ca=elInfo(a.el).cov, ix=Math.floor(a.x/cell), iy=Math.floor(a.y/cell), iz=Math.floor(a.z/cell);
     for(let dx=-1;dx<=1;dx++) for(let dy=-1;dy<=1;dy++) for(let dz=-1;dz<=1;dz++){
       const arr=grid.get(key(ix+dx,iy+dy,iz+dz)); if(!arr) continue;
       for(const j of arr){
         if(j<=i) continue;
         const b=atoms[j], d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
-        if(d>0.35 && d<(ca+EL[b.el].cov)*1.22) bonds.push([i,j]);
+        if(d>0.35 && d<(ca+elInfo(b.el).cov)*1.22) bonds.push([i,j]);
       }
     }
   }
@@ -285,7 +308,7 @@ function buildSurface(obj,idList){
   /* 1. van der Waals occupancy, remembering the atom that reaches closest to each voxel */
   const occ=new Uint8Array(N), owner=new Int32Array(N).fill(-1), best=new Float32Array(N).fill(-1e9);
   for(const ai of ids){
-    const a=A[ai], r=EL[a.el].vdw, r2=r*r;
+    const a=A[ai], r=elInfo(a.el).vdw, r2=r*r;
     const i0=Math.max(0,Math.floor((a.x-r-x0)/h)), i1=Math.min(nx-1,Math.ceil((a.x+r-x0)/h));
     const j0=Math.max(0,Math.floor((a.y-r-y0)/h)), j1=Math.min(ny-1,Math.ceil((a.y+r-y0)/h));
     const k0=Math.max(0,Math.floor((a.z-r-z0)/h)), k1=Math.min(nz-1,Math.ceil((a.z+r-z0)/h));

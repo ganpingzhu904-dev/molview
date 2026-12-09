@@ -24,15 +24,33 @@ async function fetchText(url){
   if(!r.ok) throw new Error('HTTP '+r.status);
   return await r.text();
 }
+/* parse a structure file in any supported format and add it to the scene.
+   PDB and mmCIF contribute their first model; docking-style files (PDBQT, SDF/MOL, MOL2, MAE) contribute every
+   molecule or pose as its own object (up to 50). Returns {o: first object, count, format, total, err}. */
 function loadText(text,name,fit){
-  const o=addObject(text,name);
-  scene.active=scene.objs.length-1;
+  const pr=parseAny(text,name);
+  if(!pr.models.length) throw new Error('没有解析到原子记录，请确认文件是 PDB / mmCIF / PDBQT / SDF / MOL2 / MAE 之一');
+  const base=name||pr.models[0].info.id||'结构';
+  const multi=pr.format!=='pdb'&&pr.format!=='cif', max=multi?50:1;
+  let first=null, count=0, err='';
+  for(let i=0;i<pr.models.length&&count<max;i++){
+    const m=pr.models[i];
+    let nm=base;
+    if(i>0) nm=(pr.format==='sdf'&&m.info.title&&m.info.title.length<=24)?m.info.title:base+'_'+(i+1);
+    try{ const o=addStructure(m,nm); count++; if(!first) first=o; }
+    catch(e){ if(!first) throw e; err=e.message; break; }
+  }
+  scene.active=scene.objs.indexOf(first);
   alignNew=true;
   rebuild(); refreshColors();
   if(fit) fitView(false);
   syncAllUI();
-  document.title=o.name+' · MolView';
-  return o;
+  document.title=first.name+' · MolView';
+  return {o:first,count,format:pr.format,total:pr.models.length,err};
+}
+function loadedMsg(r,label){
+  const more=r.total>1?'（共 '+r.total+' 个分子/构象'+(r.count<r.total?'，只载入前 '+r.count+' 个':'')+'）':'';
+  return '已载入 '+label+' · '+r.o.atoms.length+' 原子'+more;
 }
 async function loadPDB(id){
   id=(id||'').trim().toUpperCase();
@@ -40,8 +58,7 @@ async function loadPDB(id){
   busy('正在从 RCSB 下载 '+id+' …');
   try{
     const t=await fetchText('https://files.rcsb.org/download/'+id+'.pdb');
-    const o=loadText(t,id,!scene.objs.length);
-    toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok');
+    toast(loadedMsg(loadText(t,id,!scene.objs.length),id),'ok');
   }catch(e){ toast('载入 '+id+' 失败：'+e.message,'err',4200); }
   finally{ busy(''); }
 }
@@ -58,27 +75,29 @@ async function loadAF(acc){
     }catch(e){}
     if(!url) url='https://alphafold.ebi.ac.uk/files/AF-'+acc+'-F1-model_v6.pdb';
     const t=await fetchText(url);
-    const o=loadText(t,'AF-'+acc,!scene.objs.length);
-    toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok');
+    toast(loadedMsg(loadText(t,'AF-'+acc,!scene.objs.length),'AF-'+acc),'ok');
   }catch(e){ toast('载入 '+acc+' 失败：AlphaFold DB 没有这个登录号的预测结构（'+e.message+'）','err',4600); }
   finally{ busy(''); }
 }
-function readFiles(files){
+/* local files: plain text or gzip-compressed (the .gz variants offered by RCSB and others) */
+async function readFiles(files){
   for(const f of [...files]){
-    const r=new FileReader();
-    r.onload=()=>{
-      try{ const o=loadText(String(r.result),f.name,!scene.objs.length); toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok'); }
-      catch(e){ toast(f.name+'：'+e.message,'err',4200); }
-    };
-    r.onerror=()=>toast('读取 '+f.name+' 失败','err');
-    r.readAsText(f);
+    try{
+      const buf=await f.arrayBuffer(), u8=new Uint8Array(buf);
+      let text;
+      if(u8.length>2&&u8[0]===0x1f&&u8[1]===0x8b){
+        if(typeof DecompressionStream==='undefined') throw new Error('这个浏览器不支持 gzip 解压，请先解压文件');
+        text=await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      } else text=new TextDecoder('utf-8').decode(buf);
+      toast(loadedMsg(loadText(text,f.name,!scene.objs.length),f.name),'ok',3600);
+    }catch(e){ toast(f.name+'：'+e.message,'err',4600); }
   }
 }
 async function demo2PTN(){
   busy('正在载入 2PTN 并与参考结构叠合 …');
   try{
     let o=scene.objs.find(x=>x.name.toUpperCase()==='2PTN');
-    if(!o){ o=loadText(await fetchText('https://files.rcsb.org/download/2PTN.pdb'),'2PTN',false); }
+    if(!o){ o=loadText(await fetchText('https://files.rcsb.org/download/2PTN.pdb'),'2PTN',false).o; }
     const ref=scene.objs.find(x=>x!==o&&polyChain(x));
     if(!ref) return toast('需要一个带 Cα 的参考对象','err');
     const res=alignObjects(ref,o);
@@ -93,7 +112,7 @@ async function demo2PTN(){
 /* ---------- object list ---------- */
 function syncObjUI(){
   const box=$('#objList'); box.textContent='';
-  if(!scene.objs.length){ box.innerHTML='<div class="empty">没有对象。拖入 PDB 文件，或用上方的 PDB ID / UniProt 载入。</div>'; return; }
+  if(!scene.objs.length){ box.innerHTML='<div class="empty">没有对象。拖入 PDB / CIF / PDBQT / SDF / MOL2 / MAE 文件，或用上方的 PDB ID / UniProt 载入。</div>'; return; }
   scene.objs.forEach((o,oi)=>{
     const el=document.createElement('div'); el.className='obj'+(oi===scene.active?' active':''); el.dataset.oi=oi;
     const head=document.createElement('div'); head.className='obj-head';

@@ -4,6 +4,7 @@ import puppeteer from 'puppeteer-core';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = resolve(process.argv[2]);
@@ -196,7 +197,7 @@ if (pdb2Path && existsSync(pdb2Path)) {
   const pdb2 = readFileSync(pdb2Path, 'utf8');
   const al = await ev((t) => {
     const mv = window.__mv, a = mv.api;
-    const o = a.loadText(t, '2PTN', false);
+    const o = a.loadText(t, '2PTN', false).o;
     const ref = mv.scene.objs[0];
     const cen = x => { const c = x.comps.find(k => k.kind === 0); let s = [0, 0, 0], n = 0; for (const ri of c.res) { const at = x.atoms[x.residues[ri].ca]; if (!at) continue; s[0] += at.x; s[1] += at.y; s[2] += at.z; n++; } return s.map(v => v / n); };
     const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
@@ -333,7 +334,85 @@ await shot('v11-narrow');
 await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 await settle(300);
 
-/* ---------- 11. 收尾 ---------- */
+/* ---------- 11. 其它格式（src/data/test 下的真实样本） ---------- */
+const dataDir = dirname(pdb2Path), tdir = resolve(dataDir, 'test');
+const rd = f => readFileSync(resolve(tdir, f), 'utf8');
+const elc = o => { const m = {}; for (const a of o.atoms) m[a.el] = (m[a.el] || 0) + 1; return Object.keys(m).sort().map(k => k + ':' + m[k]).join(' '); };
+const elcBuilt = await ev(() => { const o = window.__mv.scene.objs[0], m = {}; for (const a of o.atoms) m[a.el] = (m[a.el] || 0) + 1; return Object.keys(m).sort().map(k => k + ':' + m[k]).join(' '); });
+
+const cif = await ev((t) => {
+  const mv = window.__mv, r = mv.api.loadText(t, '3PTB.txt', false), o = r.o, ss = { H: 0, E: 0, C: 0 };
+  for (const x of o.residues) if (x.kind === 0) ss[x.ss]++;
+  const a = o.atoms[0];
+  return { format: r.format, count: r.count, atoms: o.atoms.length, res: o.residues.length, ss, comps: o.comps.map(c => c.name + ':' + c.atoms.length), id: o.info.id, reso: o.info.resolution, org: o.info.organism, first: [a.name, a.resName, a.resSeq, +a.x.toFixed(3), +a.y.toFixed(3), +a.z.toFixed(3)] };
+}, rd('3PTB.cif'));
+check('mmCIF：3PTB.cif 与内置 PDB 一致（按内容识别，无扩展名）', cif.format === 'cif' && cif.count === 1 && cif.atoms === 1701 && cif.res === 287 && cif.ss.H === 29 && cif.ss.E === 71 && cif.comps.join() === '链 A:1629,CA A:1,BEN A1:9,水 A:62' && cif.id === '3PTB' && cif.reso === '1.7' && /Bos taurus/.test(cif.org) && cif.first.join() === 'N,ILE,16,-8.096,9.599,20.309', JSON.stringify(cif));
+
+const afc = await ev((t) => { const r = window.__mv.api.loadText(t, 'AF-P00760.cif', false), o = r.o; return { format: r.format, atoms: o.atoms.length, res: o.residues.length, ca: o.residues.filter(x => x.ca >= 0).length, bmax: +o.bmax.toFixed(1), title: o.info.title.slice(0, 30) }; }, rd('AF-P00760-F1-model_v6.cif'));
+check('mmCIF：AlphaFold 预测结构', afc.format === 'cif' && afc.atoms === 1804 && afc.res === 246 && afc.ca === 246 && afc.bmax > 90, JSON.stringify(afc));
+
+const pq = await ev((t, elcSrc) => {
+  const r = window.__mv.api.loadText(t, '3PTB_receptor.pdbqt', false), o = r.o, m = {};
+  for (const a of o.atoms) m[a.el] = (m[a.el] || 0) + 1;
+  return { format: r.format, count: r.count, atoms: o.atoms.length, el: Object.keys(m).sort().map(k => k + ':' + m[k]).join(' '), elcSrc };
+}, readFileSync(resolve(dataDir, '3PTB.pdb'), 'utf8').split(/\r?\n/).map(l => /^(ATOM  |HETATM)/.test(l) ? l.slice(0, 77).padEnd(77, ' ') + (l.slice(76, 78).trim().toUpperCase() || 'C').padStart(2, ' ') : l).join('\n'), elcBuilt);
+check('PDBQT：受体（3PTB 加原子类型列，元素与 PDB 一致）', pq.format === 'pdbqt' && pq.count === 1 && pq.atoms === 1701 && pq.el === pq.elcSrc, `${pq.atoms} 原子 · ${pq.el}`);
+
+const lig = await ev((t) => {
+  const r = window.__mv.api.loadText(t, '1iep_ligand.pdbqt', false), o = r.o, m = {};
+  for (const a of o.atoms) m[a.el] = (m[a.el] || 0) + 1;
+  return { format: r.format, count: r.count, atoms: o.atoms.length, bonds: o.bonds.length, el: m, resName: o.atoms[0].resName, kind: o.atoms[0].kind };
+}, rd('1iep_ligand.pdbqt'));
+check('PDBQT：AutoDock Vina 配体（原子类型 OA / HD / NA / A → 元素）', lig.format === 'pdbqt' && lig.count === 1 && lig.atoms === 40 && lig.bonds >= 40 && lig.bonds <= 46 && lig.el.N === 7 && lig.el.C === 29 && lig.el.O === 1 && lig.el.H === 3 && lig.resName === 'UNL' && lig.kind === 1, JSON.stringify(lig));
+
+const vina = await ev((t) => {
+  const mv = window.__mv, r = mv.api.loadText(t, 'poses', false);
+  return { format: r.format, count: r.count, total: r.total, names: mv.scene.objs.slice(-r.count).map(o => o.name), atoms: r.o.atoms.length };
+}, rd('1iep_ligand_vina_out.pdbqt'));
+check('PDBQT：Vina 输出按构象拆成多个对象（按内容识别）', vina.format === 'pdbqt' && vina.count >= 2 && vina.count === vina.total && vina.atoms === 40 && vina.names[0] === 'poses' && vina.names[1] === 'poses_2', `${vina.count} 个构象：${vina.names.slice(0, 3).join(', ')} …`);
+
+const sdf = await ev((t) => {
+  const r = window.__mv.api.loadText(t, 'BEN_ideal.sdf', false), o = r.o, m = {};
+  for (const a of o.atoms) m[a.el] = (m[a.el] || 0) + 1;
+  return { format: r.format, count: r.count, atoms: o.atoms.length, bonds: o.bonds.length, el: m, resName: o.atoms[0].resName, explicit: o.bonds.length === 17 && o.bonds.every(b => b.length === 3) };
+}, rd('BEN_ideal.sdf'));
+check('SDF：苯甲脒（使用文件里的化学键）', sdf.format === 'sdf' && sdf.atoms === 17 && sdf.bonds === 17 && sdf.explicit && sdf.el.C === 7 && sdf.el.N === 2 && sdf.el.H === 8 && sdf.resName === 'BEN', JSON.stringify(sdf));
+
+const mol2 = await ev((t) => { const r = window.__mv.api.loadText(t, 'BACE_1_ligand.mol2', false), o = r.o; return { format: r.format, count: r.count, atoms: o.atoms.length, bonds: o.bonds.length, resName: o.atoms[0].resName, resSeq: o.atoms[0].resSeq }; }, rd('BACE_1_ligand.mol2'));
+check('MOL2：BACE-1 配体', mol2.format === 'mol2' && mol2.atoms === 87 && mol2.bonds === 88 && mol2.resName === 'E4Y401' && mol2.resSeq === 401, JSON.stringify(mol2));
+
+const mae = await ev((t) => {
+  const mv = window.__mv, r = mv.api.loadText(t, 'maeparser_test.mae', false), objs = mv.scene.objs.slice(-r.count);
+  return { format: r.format, count: r.count, sizes: objs.map(o => o.atoms.length), bonds: objs.map(o => o.bonds.length), res: objs.map(o => o.atoms[0].resName), el: objs.map(o => o.atoms.map(a => a.el).sort().join('')), title: r.o.info.title };
+}, rd('maeparser_test.mae'));
+check('MAE：maeparser 测试文件（三个分子，重复列出的键去重）', mae.format === 'mae' && mae.count === 3 && mae.sizes.join() === '5,9,7' && mae.bonds.join() === '4,8,6' && mae.res.join() === 'UNK,UNK,UNK' && mae.el.join() === 'CHHOO,CHHNNOOOO,CHHHNOO', JSON.stringify(mae));
+
+const nci = await ev((t) => {
+  const mv = window.__mv, r = mv.api.loadText(t, 'NCI_aids_few.mae', false), objs = mv.scene.objs.slice(-r.count);
+  return { format: r.format, count: r.count, total: r.total, first: objs[0].atoms.length, kinds: objs.map(o => o.atoms[0].kind) };
+}, rd('NCI_aids_few.mae'));
+check('MAE：多分子文件', nci.format === 'mae' && nci.count === nci.total && nci.count >= 3 && nci.first === 19 && nci.kinds.every(k => k === 1), `${nci.count} 个分子，首个 ${nci.first} 原子`);
+
+const gz = await ev(async (b64) => {
+  const bin = atob(b64), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const mv = window.__mv, n0 = mv.scene.objs.length;
+  await mv.api.readFiles([new File([u8], '3PTB.pdb.gz')]);
+  const o = mv.scene.objs[mv.scene.objs.length - 1];
+  return { added: mv.scene.objs.length - n0, name: o.name, atoms: o.atoms.length };
+}, gzipSync(readFileSync(resolve(dataDir, '3PTB.pdb'))).toString('base64'));
+check('gzip：直接拖入 .pdb.gz', gz.added === 1 && /^3PTB( \(\d+\))?$/.test(gz.name) && gz.atoms === 1701, JSON.stringify(gz));
+
+const v3000 = await ev(() => {
+  const t = ['benzene', '', '', '  0  0  0  0  0  0  0  0  0  0999 V3000', 'M  V30 BEGIN CTAB', 'M  V30 COUNTS 6 6 0 0 0', 'M  V30 BEGIN ATOM', 'M  V30 1 C 0.0 1.39 0.0 0', 'M  V30 2 C 1.2 0.69 0.0 0', 'M  V30 3 C 1.2 -0.69 0.0 0', 'M  V30 4 C 0.0 -1.39 0.0 0', 'M  V30 5 C -1.2 -0.69 0.0 0', 'M  V30 6 C -1.2 0.69 0.0 0', 'M  V30 END ATOM', 'M  V30 BEGIN BOND', 'M  V30 1 2 1 2', 'M  V30 2 1 2 3', 'M  V30 3 2 3 4', 'M  V30 4 1 4 5', 'M  V30 5 2 5 6', 'M  V30 6 1 6 1', 'M  V30 END BOND', 'M  V30 END CTAB', 'M  END', '$$$$'].join('\n');
+  const r = window.__mv.api.loadText(t, 'benzene.sdf', false), o = r.o;
+  return { format: r.format, atoms: o.atoms.length, bonds: o.bonds.length, el: o.atoms[0].el, resName: o.atoms[0].resName };
+});
+check('SDF：V3000 记录（苯环）', v3000.format === 'sdf' && v3000.atoms === 6 && v3000.bonds === 6 && v3000.el === 'C', JSON.stringify(v3000));
+await shot('v12-formats');
+await ev(() => { const mv = window.__mv; for (const o of mv.scene.objs.slice(1)) mv.api.removeObject(o); mv.api.selApply('none', false); mv.api.syncAllUI(); });
+
+/* ---------- 12. 收尾 ---------- */
 const end = await ev(() => ({ jserror: document.documentElement.dataset.jserror || '', stats: window.__mv.stats }));
 check('全程无 JS 报错', !end.jserror && !logs.some(l => l.startsWith('[pageerror]') || l.startsWith('[error]')), end.jserror || logs.filter(l => /error/.test(l)).join(' ; '));
 if (logs.length) console.log('--- console ---\n' + logs.join('\n'));

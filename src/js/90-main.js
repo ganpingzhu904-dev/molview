@@ -39,7 +39,7 @@ window.__mv={
   get stats(){ return stats; },
   get meshes(){ return drawMeshes; },
   get mats(){ return mats; },
-  api:{loadText,addObject,removeObject,rebuild,refreshColors,fitView,matrices,redraw:()=>{dirty=true},selApply,selEval,setSel,expandGid,clickAtom,setMode,setScheme,
+  api:{loadText,addObject,addStructure,parseAny,readFiles,removeObject,rebuild,refreshColors,fitView,matrices,redraw:()=>{dirty=true},selApply,selEval,setSel,expandGid,clickAtom,setMode,setScheme,
     selColor,selRainbow,selClearColor,selHide,selSetRep,nearLigand,ligandContacts,addMeasure,measText,alignObjects,resetAlign,
     composeShot,pick,project,slabSet,slabFreeze,slabPlanes,objOfGid,atomOfGid,sphereOf,syncAllUI}
 };

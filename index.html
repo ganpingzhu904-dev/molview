@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235eead4'/%3E%3Cstop offset='.5' stop-color='%23818cf8'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3C/svg%3E">
 <title>MolView · 单文件 WebGL 分子查看器</title>
-<meta name="description" content="单文件 WebGL2 分子查看器：cartoon/sticks/lines/spheres/surface、多对象、配体、选择与标色、距离/角度/二面角、结构叠合、剖切截图。">
+<meta name="description" content="单文件 WebGL2 分子查看器：支持 PDB、mmCIF、PDBQT、SDF、MOL2、MAE；卡通/球棍/线/球/表面、多对象、配体、选择与标色、距离/角度/二面角、结构叠合、剖切截图。">
 <style>
 :root{
   color-scheme:dark;
@@ -191,7 +191,7 @@ select.full{width:100%;background:var(--panel-solid);border:1px solid var(--line
       <button class="btn sm" id="btnAF">AlphaFold</button>
     </div>
     <button class="btn sm" id="btnOpen">打开文件…</button>
-    <input type="file" id="fileInput" accept=".pdb,.ent,.txt" multiple hidden>
+    <input type="file" id="fileInput" accept=".pdb,.ent,.txt,.cif,.mmcif,.pdbqt,.sdf,.mol,.mol2,.mae,.gz" multiple hidden>
     <button class="btn sm" id="btnShot">截图</button>
     <button class="btn icon" id="btnTheme" aria-label="切换主题" title="切换主题 (T)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -342,7 +342,7 @@ select.full{width:100%;background:var(--panel-solid);border:1px solid var(--line
     </section>
 
     <div class="tip" id="tip" hidden></div>
-    <div class="drop" id="drop" hidden><div>松开以载入 PDB 文件（可多选）</div></div>
+    <div class="drop" id="drop" hidden><div>松开以载入结构文件（PDB / CIF / PDBQT / SDF / MOL2 / MAE，可多选）</div></div>
     <div class="fallback" id="fallback" hidden>这个页面需要 WebGL2。<br>请换用较新的 Chrome / Edge / Firefox / Safari，或在浏览器设置里打开硬件加速。</div>
   </main>
 </div>
@@ -2670,12 +2670,23 @@ const SS_NAME={H:'螺旋',E:'折叠',C:'无规卷曲'};
 const CHAIN_COL=[[0.38,0.65,0.98],[0.98,0.75,0.14],[0.37,0.92,0.83],[0.96,0.45,0.71],[0.65,0.55,0.98],[0.98,0.57,0.24],[0.58,0.64,0.72],[0.74,0.9,0.35]];
 const KIND_NAME=['蛋白/核酸','配体','水','离子'];
 
-/* ================= PDB parser ================= */
-function parsePDB(text){
-  const atoms=[],residues=[],helix=[],sheet=[];
-  const info={id:'',title:'',classification:'',method:'',resolution:'',organism:'',deposit:''};
-  const resKey=new Map();
-  let modelDone=false;
+/* ================= elements ================= */
+const ZSYM=('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og').split(' ');
+const ZS=new Set(ZSYM.map(s=>s.toUpperCase()));
+const isElement=s=>!!s&&ZS.has(s);
+const ELX={cov:1.5,vdw:1.9,col:'#9ca3af'};      /* fallback for elements without a tuned radius */
+const elInfo=el=>EL[el]||ELX;
+const mkInfo=()=>({id:'',title:'',classification:'',method:'',resolution:'',organism:'',deposit:''});
+
+/* AutoDock atom types (columns 78-79 of PDBQT) -> element. "NA" is a nitrogen acceptor here, not sodium. */
+const AD_TYPE={C:'C',A:'C',N:'N',NA:'N',NS:'N',O:'O',OA:'O',OS:'O',S:'S',SA:'S',H:'H',HD:'H',HS:'H',F:'F',P:'P',I:'I',CL:'CL',BR:'BR',MG:'MG',ZN:'ZN',CA:'CA',FE:'FE',MN:'MN',SI:'SI',B:'B',SE:'SE'};
+
+/* ================= PDB / PDBQT parser (fixed columns) ================= */
+function parsePDBModels(text,isPdbqt){
+  const models=[];
+  let atoms=[],residues=[],helix=[],sheet=[],info=mkInfo(),resKey=new Map(),modelDone=false;
+  const flush=()=>{ if(atoms.length) models.push({atoms,residues,helix,sheet,info}); };
+  const reset=()=>{ atoms=[];residues=[];helix=[];sheet=[];info=mkInfo();resKey=new Map(); };
   for(const ln of text.split(/\r?\n/)){
     const rec=ln.slice(0,6);
     if(rec==='ATOM  '||rec==='HETATM'){
@@ -2683,12 +2694,14 @@ function parsePDB(text){
       const alt=ln[16]; if(alt!==' '&&alt!=='A'&&alt!=='1') continue;
       const resName=ln.slice(17,20).trim();
       let el=ln.slice(76,78).trim().toUpperCase();
-      if(!EL[el]) el=ln.slice(12,14).replace(/[0-9]/g,'').trim().toUpperCase().slice(0,1);
-      if(!EL[el]) el='C';
+      /* PDBQT: the AutoDock atom type sits in columns 78-79 (OA, HD, NA, CL ...; "A" is an aromatic carbon) */
+      if(isPdbqt){ const ad=AD_TYPE[ln.slice(77,79).trim().toUpperCase()]; if(ad) el=ad; }
+      if(!isElement(el)){ const g=ln.slice(12,14).replace(/[0-9]/g,'').trim().toUpperCase().slice(0,1); el=isElement(g)?g:'C'; }
       const x=parseFloat(ln.slice(30,38)),y=parseFloat(ln.slice(38,46)),z=parseFloat(ln.slice(46,54));
       if(!isFinite(x+y+z)) continue;
-      const chain=ln[21]||'A', resSeq=parseInt(ln.slice(22,26),10), iCode=ln[26]||' ';
-      const het=rec==='HETATM';
+      const chain=(ln[21]&&ln[21]!==' ')?ln[21]:'A', resSeq=parseInt(ln.slice(22,26),10)||0, iCode=ln[26]||' ';
+      /* docking files write ligands, ions and waters as ATOM records: anything that is not a standard residue is "het" */
+      const het=rec==='HETATM'||(isPdbqt&&!AA1[resName]&&!NUC1[resName]);
       const key=chain+'|'+resSeq+'|'+iCode+'|'+resName+'|'+het;
       let ri=resKey.get(key);
       if(ri===undefined){ri=residues.length;resKey.set(key,ri);residues.push({chain,resSeq,iCode,resName,ss:'C',atoms:[],het,kind:0})}
@@ -2696,8 +2709,8 @@ function parsePDB(text){
       atoms.push({idx,name:ln.slice(12,16).trim(),resName,chain,resSeq,iCode,el,x,y,z,b:parseFloat(ln.slice(60,66))||0,het,res:ri});
       residues[ri].atoms.push(idx);
     }
-    else if(rec==='MODEL '){if(atoms.length) modelDone=true}
-    else if(rec==='ENDMDL'){modelDone=true}
+    else if(rec==='MODEL '){ if(atoms.length){ flush(); reset(); } modelDone=false; }
+    else if(rec==='ENDMDL'){ modelDone=true; if(!isPdbqt) break; }
     else if(rec==='HELIX '){const m=ln.match(/^HELIX\s+\d+\s+\S+\s+(\S{1,3})\s+(\S)\s+(-?\d+)\s+(\S{1,3})\s+(\S)\s+(-?\d+)/); if(m) helix.push({chain:m[2],from:+m[3],to:+m[6]})}
     else if(rec==='SHEET '){const m=ln.match(/^SHEET\s+\d+\s+\S+\s+\d+\s+(\S{1,3})\s+(\S)\s+(-?\d+)\s+(\S{1,3})\s+(\S)\s+(-?\d+)/); if(m) sheet.push({chain:m[2],from:+m[3],to:+m[6]})}
     else if(rec==='HEADER'){info.classification=ln.slice(10,50).trim();info.deposit=ln.slice(50,59).trim();info.id=ln.slice(62,66).trim()}
@@ -2706,10 +2719,20 @@ function parsePDB(text){
     else if(rec==='REMARK'){if(ln.slice(7,10).trim()==='2'&&/RESOLUTION/.test(ln)&&!info.resolution){const m=ln.match(/RESOLUTION\.\s+([\d.]+)/); if(m) info.resolution=m[1]}}
     else if(rec==='SOURCE'){const m=ln.match(/ORGANISM_SCIENTIFIC:\s*(.+?);?\s*$/); if(m&&!info.organism) info.organism=m[1].trim()}
   }
-  // secondary structure + per-residue helpers
+  flush();
+  return models;
+}
+function parsePDB(text){ const m=parsePDBModels(text,false)[0]; return m?finishStructure(m.atoms,m.residues,m):null; }
+
+/* shared tail of every parser: secondary structure, per-residue helpers, components.
+   helix/sheet use (chain, resSeq) ranges; lhelix/lsheet use mmCIF label (asym_id, seq_id) ranges. */
+function finishStructure(atoms,residues,o){
+  o=o||{};
+  const helix=o.helix||[], sheet=o.sheet||[], lhelix=o.lhelix||[], lsheet=o.lsheet||[], info=o.info||mkInfo();
+  const hit=(list,ch,seq)=>{ for(const h of list) if(h.chain===ch&&seq>=h.from&&seq<=h.to) return true; return false; };
   for(const r of residues){
-    for(const h of helix) if(r.chain===h.chain&&r.resSeq>=h.from&&r.resSeq<=h.to){r.ss='H';break}
-    if(r.ss==='C') for(const s of sheet) if(r.chain===s.chain&&r.resSeq>=s.from&&r.resSeq<=s.to){r.ss='E';break}
+    r.ss=hit(helix,r.chain,r.resSeq)?'H':hit(sheet,r.chain,r.resSeq)?'E':'C';
+    if(r.ss==='C'&&r.lchain!==undefined&&isFinite(r.lseq)) r.ss=hit(lhelix,r.lchain,r.lseq)?'H':hit(lsheet,r.lchain,r.lseq)?'E':'C';
     let cx=0,cy=0,cz=0,bs=0;
     r.ca=-1; r.n=-1; r.c=-1; r.o=-1;
     for(const ai of r.atoms){
@@ -2747,7 +2770,7 @@ function parsePDB(text){
     resComp[ri]=ci; comps[ci].res.push(ri);
     for(const ai of r.atoms){comps[ci].atoms.push(ai); atoms[ai].comp=ci; atoms[ai].kind=kind}
   }
-  return {atoms,residues,comps,resComp,info};
+  return {atoms,residues,comps,resComp,info,bonds:o.bonds||null};
 }
 
 /* ================= geometry ================= */
@@ -2759,13 +2782,13 @@ function computeBonds(atoms){
     let arr=grid.get(k); if(!arr){arr=[];grid.set(k,arr)} arr.push(i);
   }
   for(let i=0;i<n;i++){
-    const a=atoms[i], ca=EL[a.el].cov, ix=Math.floor(a.x/cell), iy=Math.floor(a.y/cell), iz=Math.floor(a.z/cell);
+    const a=atoms[i], ca=elInfo(a.el).cov, ix=Math.floor(a.x/cell), iy=Math.floor(a.y/cell), iz=Math.floor(a.z/cell);
     for(let dx=-1;dx<=1;dx++) for(let dy=-1;dy<=1;dy++) for(let dz=-1;dz<=1;dz++){
       const arr=grid.get(key(ix+dx,iy+dy,iz+dz)); if(!arr) continue;
       for(const j of arr){
         if(j<=i) continue;
         const b=atoms[j], d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
-        if(d>0.35 && d<(ca+EL[b.el].cov)*1.22) bonds.push([i,j]);
+        if(d>0.35 && d<(ca+elInfo(b.el).cov)*1.22) bonds.push([i,j]);
       }
     }
   }
@@ -2906,7 +2929,7 @@ function buildSurface(obj,idList){
   /* 1. van der Waals occupancy, remembering the atom that reaches closest to each voxel */
   const occ=new Uint8Array(N), owner=new Int32Array(N).fill(-1), best=new Float32Array(N).fill(-1e9);
   for(const ai of ids){
-    const a=A[ai], r=EL[a.el].vdw, r2=r*r;
+    const a=A[ai], r=elInfo(a.el).vdw, r2=r*r;
     const i0=Math.max(0,Math.floor((a.x-r-x0)/h)), i1=Math.min(nx-1,Math.ceil((a.x+r-x0)/h));
     const j0=Math.max(0,Math.floor((a.y-r-y0)/h)), j1=Math.min(ny-1,Math.ceil((a.y+r-y0)/h));
     const k0=Math.max(0,Math.floor((a.z-r-z0)/h)), k1=Math.min(nz-1,Math.ceil((a.z+r-z0)/h));
@@ -3358,6 +3381,291 @@ function render(){
   gl.bindVertexArray(null);
 }
 
+/* ---- 15-formats.js ---- */
+
+/* ================= more structure formats: mmCIF, SDF/MOL, MOL2, MAE ================= */
+
+/* ---- mmCIF: token scanner that reports key/value pairs and loop rows without materialising every token ---- */
+function cifScan(text,onKV,onRow){
+  const n=text.length; let i=0, cols=null, vals=[];
+  const ws=c=>c===' '||c==='\t'||c==='\n'||c==='\r';
+  const next=()=>{
+    while(i<n){
+      const c=text[i];
+      if(ws(c)){ i++; continue; }
+      if(c==='#'){ while(i<n&&text[i]!=='\n') i++; continue; }
+      if(c===';'&&(i===0||text[i-1]==='\n')){ const e=text.indexOf('\n;',i+1); const v=e<0?text.slice(i+1):text.slice(i+1,e); i=e<0?n:e+2; return v; }
+      if(c==="'"||c==='"'){ let j=i+1; while(j<n){ if(text[j]===c&&(j+1>=n||ws(text[j+1]))) break; j++; } const v=text.slice(i+1,j); i=j+1; return v; }
+      let j=i; while(j<n&&!ws(text[j])) j++; const v=text.slice(i,j); i=j; return v;
+    }
+    return null;
+  };
+  const isTag=t=>t.charCodeAt(0)===95;
+  let t=next();
+  while(t!==null){
+    if(t==='loop_'){
+      if(cols&&vals.length===cols.length) onRow(cols,vals);
+      cols=[]; vals=[];
+      t=next();
+      while(t!==null&&isTag(t)){ cols.push(t); t=next(); }
+      continue;
+    }
+    if(isTag(t)){
+      if(cols){ if(vals.length===cols.length) onRow(cols,vals); cols=null; vals=[]; }
+      const v=next();
+      if(v!==null) onKV(t,v);
+      t=next(); continue;
+    }
+    if((t.startsWith('data_')||t==='save_'||t==='stop_'||t==='global_')&&(!cols||!vals.length)){ cols=null; vals=[]; t=next(); continue; }
+    if(cols){ vals.push(t); if(vals.length===cols.length){ onRow(cols,vals); vals=[]; } }
+    t=next();
+  }
+  if(cols&&vals.length===cols.length) onRow(cols,vals);
+}
+function parseCIF(text){
+  const info=mkInfo(), lhelix=[], lsheet=[], helix=[], sheet=[], atoms=[], residues=[], resKey=new Map();
+  let ix=null, ixCols=null, firstModel=null;
+  const num=v=>{ const x=parseFloat(v); return isFinite(x)?x:NaN; };
+  const onKV=(k,v)=>{
+    switch(k){
+      case '_entry.id': info.id=v; break;
+      case '_struct.title': info.title=v.replace(/\s+/g,' ').trim(); break;
+      case '_struct_keywords.pdbx_keywords': info.classification=v; break;
+      case '_exptl.method': if(!info.method) info.method=v; break;
+      case '_refine.ls_d_res_high': case '_em_3d_reconstruction.resolution': if(!info.resolution) info.resolution=v; break;
+      case '_entity_src_gen.pdbx_gene_src_scientific_name': case '_entity_src_nat.pdbx_organism_scientific': case '_ma_target_ref_db_details.organism_scientific': if(!info.organism) info.organism=v; break;
+      case '_pdbx_database_status.recvd_initial_deposition_date': info.deposit=v; break;
+    }
+  };
+  const onRow=(cols,vals)=>{
+    const c0=cols[0];
+    if(c0.startsWith('_atom_site.')){
+      if(cols!==ixCols){ ix={}; cols.forEach((c,q)=>{ ix[c.slice(11)]=q; }); ixCols=cols; }      const g=(k,d)=>{ const q=ix[k]; if(q===undefined) return d; const v=vals[q]; return (v===undefined||v==='?'||v==='.')?d:v; };
+      const model=g('pdbx_PDB_model_num','1');
+      if(firstModel===null) firstModel=model;
+      if(model!==firstModel) return;
+      const alt=g('label_alt_id',''); if(alt&&alt!=='A'&&alt!=='1') return;
+      const het=g('group_PDB','ATOM')==='HETATM';
+      const name=g('label_atom_id','')||g('auth_atom_id','');
+      let el=g('type_symbol','').replace(/[^A-Za-z]/g,'').toUpperCase();
+      if(!isElement(el)){ const c=name.replace(/[0-9]/g,'').trim().toUpperCase().slice(0,1); el=isElement(c)?c:'C'; }
+      const x=num(g('Cartn_x','')), y=num(g('Cartn_y','')), z=num(g('Cartn_z',''));
+      if(!isFinite(x+y+z)) return;
+      const resName=(g('auth_comp_id','')||g('label_comp_id','')).toUpperCase();
+      const lch=g('label_asym_id','');
+      const chain=(g('auth_asym_id','')||lch||'').trim()||'A';
+      const lseqS=g('label_seq_id','');
+      const resSeq=parseInt(g('auth_seq_id','')||lseqS,10)||0;
+      const ic=g('pdbx_PDB_ins_code',''); const iCode=ic?ic[0]:' ';
+      const key=chain+'|'+resSeq+'|'+iCode+'|'+resName+'|'+het;
+      let ri=resKey.get(key);
+      if(ri===undefined){ ri=residues.length; resKey.set(key,ri); residues.push({chain,resSeq,iCode,resName,ss:'C',atoms:[],het,kind:0,lchain:lch||chain,lseq:parseInt(lseqS,10)}); }
+      const idx=atoms.length;
+      atoms.push({idx,name,resName,chain,resSeq,iCode,el,x,y,z,b:num(g('B_iso_or_equiv','0'))||0,het,res:ri});
+      residues[ri].atoms.push(idx);
+    }
+    else if(c0.startsWith('_struct_conf.')||c0.startsWith('_struct_sheet_range.')){
+      const pre=c0.indexOf('.')+1, isHelix=c0.startsWith('_struct_conf.');
+      if(cols!==ixCols){ ix={}; cols.forEach((c,q)=>{ ix[c.slice(pre)]=q; }); ixCols=cols; }
+      const g=(k,d)=>{ const q=ix[k]; if(q===undefined) return d; const v=vals[q]; return (v===undefined||v==='?'||v==='.')?d:v; };
+      if(isHelix&&!g('conf_type_id','').startsWith('HELX')) return;
+      const lf=num(g('beg_label_seq_id','')), lt=num(g('end_label_seq_id','')), lch=g('beg_label_asym_id','');
+      if(isFinite(lf)&&isFinite(lt)&&lch) (isHelix?lhelix:lsheet).push({chain:lch,from:lf,to:lt});
+      else{
+        const af=num(g('beg_auth_seq_id','')), at=num(g('end_auth_seq_id','')), ach=g('beg_auth_asym_id','');
+        if(isFinite(af)&&isFinite(at)&&ach) (isHelix?helix:sheet).push({chain:ach,from:af,to:at});
+      }
+    }
+  };
+  cifScan(text,onKV,onRow);
+  return finishStructure(atoms,residues,{info,helix,sheet,lhelix,lsheet});
+}
+
+/* ---- small molecules with explicit bonds (SDF/MOL, MOL2, MAE) ---- */
+function buildMolecule(raw,bondsRaw,o){
+  const atoms=[], residues=[], resKey=new Map();
+  for(const a of raw){
+    const chain=a.chain||'A', resSeq=a.resSeq||1, iCode=a.iCode||' ', resName=(a.resName||'LIG').toUpperCase(), het=a.het!==false;
+    const key=chain+'|'+resSeq+'|'+iCode+'|'+resName+'|'+het;
+    let ri=resKey.get(key);
+    if(ri===undefined){ ri=residues.length; resKey.set(key,ri); residues.push({chain,resSeq,iCode,resName,ss:'C',atoms:[],het,kind:0}); }
+    const idx=atoms.length;
+    atoms.push({idx,name:a.name,resName,chain,resSeq,iCode,el:a.el,x:a.x,y:a.y,z:a.z,b:a.b||0,het,res:ri});
+    residues[ri].atoms.push(idx);
+  }
+  const bonds=[], seen=new Set();
+  for(const bd of (bondsRaw||[])){
+    const i=bd[0], j=bd[1];
+    if(!(i>=0&&j>=0)||i===j||i>=atoms.length||j>=atoms.length) continue;
+    const k=i<j?i+'-'+j:j+'-'+i;
+    if(seen.has(k)) continue;
+    seen.add(k); bonds.push([i,j,bd[2]||1]);
+  }
+  return finishStructure(atoms,residues,{info:Object.assign(mkInfo(),o&&o.info),bonds:bonds.length?bonds:null});
+}
+/* SDF / MOL, V2000 and V3000 connection tables; one molecule per $$$$ record */
+function parseSDF(text){
+  const out=[];
+  for(let rec of text.split(/^\$\$\$\$[ \t]*\r?$/m)){
+    rec=rec.replace(/^\r?\n/,'');
+    const lines=rec.split(/\r?\n/);
+    let ci=-1;
+    for(let i=0;i<Math.min(lines.length,8);i++) if(/V2000|V3000/.test(lines[i])&&/^\s*\d+\s+\d+/.test(lines[i])){ ci=i; break; }
+    if(ci<0) continue;
+    const title=(lines[0]||'').trim(), raw=[], bondsRaw=[], cnt={};
+    const pushAtom=(el,x,y,z)=>{
+      el=(el||'').replace(/[^A-Za-z]/g,'').toUpperCase();
+      if(!isElement(el)||!isFinite(x+y+z)) return;
+      cnt[el]=(cnt[el]||0)+1;
+      raw.push({el,name:el+cnt[el],x,y,z,resName:/^[A-Za-z0-9]{1,3}$/.test(title)?title.toUpperCase():'LIG',chain:'A',resSeq:1,het:true});
+    };
+    if(lines[ci].includes('V3000')){
+      let mode='';
+      for(let i=ci+1;i<lines.length;i++){
+        const l=lines[i];
+        if(!l.startsWith('M  V30')){ if(l.startsWith('M  END')) break; continue; }
+        const t=l.slice(7).trim().split(/\s+/), key=t[0];
+        if(key==='BEGIN'){ mode=t[1]||''; continue; }
+        if(key==='END'){ if(t[1]==='CTAB') break; mode=''; continue; }
+        if(mode==='ATOM') pushAtom(t[1],+t[2],+t[3],+t[4]);
+        else if(mode==='BOND') bondsRaw.push([+t[2]-1,+t[3]-1,+t[1]||1]);
+      }
+    } else {
+      const na=parseInt(lines[ci].slice(0,3),10)||0, nb=parseInt(lines[ci].slice(3,6),10)||0;
+      for(let i=0;i<na;i++){ const l=lines[ci+1+i]||''; pushAtom(l.slice(31,34),parseFloat(l.slice(0,10)),parseFloat(l.slice(10,20)),parseFloat(l.slice(20,30))); }
+      for(let i=0;i<nb;i++){ const l=lines[ci+1+na+i]||''; bondsRaw.push([(parseInt(l.slice(0,3),10)||0)-1,(parseInt(l.slice(3,6),10)||0)-1,parseInt(l.slice(6,9),10)||1]); }
+    }
+    if(raw.length) out.push(buildMolecule(raw,bondsRaw,{info:{title}}));
+  }
+  return out;
+}
+/* Tripos MOL2; one molecule per @<TRIPOS>MOLECULE block */
+function parseMOL2(text){
+  const out=[]; let cur=null, mode='';
+  for(const l of text.split(/\r?\n/)){
+    if(l.startsWith('@<TRIPOS>')){
+      mode=l.slice(9).trim().toUpperCase();
+      if(mode==='MOLECULE'){ cur={name:'',raw:[],bonds:[],idMap:new Map()}; out.push(cur); }
+      continue;
+    }
+    if(!cur) continue;
+    if(mode==='MOLECULE'){ if(!cur.name&&l.trim()) cur.name=l.trim(); }
+    else if(mode==='ATOM'){
+      const t=l.trim().split(/\s+/); if(t.length<6) continue;
+      const el=t[5].split('.')[0].toUpperCase(); if(!isElement(el)) continue;
+      const x=+t[2], y=+t[3], z=+t[4]; if(!isFinite(x+y+z)) continue;
+      const rn=(t[7]||'').toUpperCase()||'LIG';
+      cur.idMap.set(+t[0],cur.raw.length);
+      cur.raw.push({el,name:t[1],x,y,z,resSeq:parseInt(t[6],10)||1,resName:rn,chain:'A',het:!(AA1[rn]||NUC1[rn])});
+    }
+    else if(mode==='BOND'){
+      const t=l.trim().split(/\s+/); if(t.length<4) continue;
+      const ord=t[3]==='2'?2:(t[3]==='3'?3:1);
+      cur.bonds.push([cur.idMap.get(+t[1]),cur.idMap.get(+t[2]),ord]);
+    }
+  }
+  return out.filter(m=>m.raw.length).map(m=>buildMolecule(m.raw,m.bonds,{info:{title:m.name}}));
+}
+/* Schrödinger Maestro MAE; one molecule per f_m_ct block */
+function parseMAE(text){
+  const tok=[], n=text.length; let i=0;
+  while(i<n){
+    const c=text[i];
+    if(c===' '||c==='\t'||c==='\n'||c==='\r'){ i++; continue; }
+    if(c==='#'){ while(i<n&&text[i]!=='\n') i++; continue; }
+    if(c==='"'){
+      let j=i+1, s='';
+      while(j<n){
+        const d=text[j];
+        if(d==='\\'&&j+1<n&&(text[j+1]==='"'||text[j+1]==='\\')){ s+=text[j+1]; j+=2; continue; }
+        if(d==='"') break;
+        s+=d; j++;
+      }
+      tok.push(s); i=j+1; continue;
+    }
+    let j=i; while(j<n&&!/[ \t\r\n]/.test(text[j])) j++;
+    tok.push(text.slice(i,j)); i=j;
+  }
+  const T=tok.length, mols=[]; let k=0;
+  const isBlock=t=>t.length>3&&t[0]==='m'&&t[1]==='_'&&t.includes('[');
+  const names=()=>{ const a=[]; while(k<T&&tok[k]!==':::'){ if(tok[k]!=='{') a.push(tok[k]); k++; } k++; return a; };
+  const readBlock=mol=>{
+    const m=tok[k].match(/^(m_\w+)\[(\d+)\]$/), kind=m?m[1]:'', cnt=m?+m[2]:0;
+    k++; if(tok[k]==='{') k++;
+    const nm=names(), nc=nm.length+1, ix={};
+    nm.forEach((s,q)=>{ ix[s]=q+1; });
+    for(let r=0;r<cnt;r++){
+      if(k>=T||tok[k]===':::'||tok[k]==='}'||isBlock(tok[k])) break;
+      const row=new Array(nc);
+      for(let c=0;c<nc;c++) row[c]=tok[k++];
+      if(kind==='m_atom'&&mol){
+        const Z=parseInt(row[ix.i_m_atomic_number],10)||0;
+        let el=(ZSYM[Z-1]||'').toUpperCase();
+        const nmv=row[ix.s_m_pdb_atom_name]!==undefined?row[ix.s_m_pdb_atom_name]:row[ix.s_m_atom_name];
+        const an=(nmv||'').trim();
+        if(!isElement(el)){ const c=an.replace(/[0-9]/g,'').toUpperCase().slice(0,1); el=isElement(c)?c:'C'; }
+        const x=+row[ix.r_m_x_coord], y=+row[ix.r_m_y_coord], z=+row[ix.r_m_z_coord];
+        if(!isFinite(x+y+z)) continue;
+        const rnRaw=row[ix.s_m_pdb_residue_name]!==undefined?row[ix.s_m_pdb_residue_name]:row[ix.s_m_mmod_residue_name];
+        const rn=((rnRaw||'').trim().toUpperCase())||'LIG';
+        const chRaw=row[ix.s_m_chain_name], icRaw=row[ix.s_m_insertion_code];
+        const bf=row[ix.r_m_pdb_tfactor]!==undefined?row[ix.r_m_pdb_tfactor]:row[ix.r_m_b_factor];
+        mol.cnt[el]=(mol.cnt[el]||0)+1;
+        mol.idMap.set(+row[0],mol.raw.length);
+        mol.raw.push({el,name:an||el+mol.cnt[el],x,y,z,b:parseFloat(bf)||0,resSeq:parseInt(row[ix.i_m_residue_number],10)||1,resName:rn,
+          chain:((chRaw||'').trim()||'A').slice(0,1),iCode:((icRaw||'').trim()||' ').slice(0,1),het:!(AA1[rn]||NUC1[rn])});
+      }
+      else if(kind==='m_bond'&&mol){
+        mol.bonds.push([mol.idMap.get(+row[ix.i_m_from]),mol.idMap.get(+row[ix.i_m_to]),parseInt(row[ix.i_m_order],10)||1]);
+      }
+    }
+    while(k<T&&tok[k]!=='}') k++;
+    k++;
+  };
+  while(k<T){
+    if(tok[k]==='f_m_ct'){
+      k++; if(tok[k]==='{') k++;
+      const nm=names(), vals={};
+      for(const s of nm){ if(k>=T||isBlock(tok[k])||tok[k]==='}') break; vals[s]=tok[k++]; }
+      const mol={title:(vals.s_m_title||'').trim(),raw:[],bonds:[],idMap:new Map(),cnt:{}};
+      mols.push(mol);
+      while(k<T&&tok[k]!=='}'){ if(isBlock(tok[k])) readBlock(mol); else k++; }
+      k++;
+      continue;
+    }
+    k++;
+  }
+  return mols.filter(m=>m.raw.length).map(m=>buildMolecule(m.raw,m.bonds,{info:{title:m.title}}));
+}
+
+/* ---- format detection and the common entry point ---- */
+function sniffFormat(text,name){
+  const head=text.slice(0,6000), nm=name||'';
+  if(/^\s*data_/i.test(head)||/^_atom_site\./m.test(head)) return 'cif';
+  if(/@<TRIPOS>/.test(head)) return 'mol2';
+  if(/f_m_ct\s*\{/.test(head)||/m_atom\[/.test(head)) return 'mae';
+  if(/V2000|V3000/.test(head)&&text.includes('M  END')) return 'sdf';
+  if(/\.(cif|mmcif)(\.gz)?$/i.test(nm)) return 'cif';
+  if(/\.(sdf|mol)(\.gz)?$/i.test(nm)) return 'sdf';
+  if(/\.mol2(\.gz)?$/i.test(nm)) return 'mol2';
+  if(/\.mae(\.gz)?$/i.test(nm)) return 'mae';
+  if(/\.pdbqt(\.gz)?$/i.test(nm)) return 'pdbqt';
+  if(/^(ROOT|ENDROOT|TORSDOF|BRANCH|ENDBRANCH)\b/m.test(head)) return 'pdbqt';
+  if(/^(?:ATOM  |HETATM).{71}[A-Za-z]{1,2}\s*$/m.test(head)) return 'pdbqt';
+  return 'pdb';
+}
+/* returns {format, models:[structure...]}; models are finished structures ready for addStructure */
+function parseAny(text,name){
+  const fmt=sniffFormat(text,name);
+  let models;
+  if(fmt==='cif') models=[parseCIF(text)];
+  else if(fmt==='sdf') models=parseSDF(text);
+  else if(fmt==='mol2') models=parseMOL2(text);
+  else if(fmt==='mae') models=parseMAE(text);
+  else models=parsePDBModels(text,fmt==='pdbqt').map(m=>finishStructure(m.atoms,m.residues,m));
+  return {format:fmt,models:models.filter(m=>m&&m.atoms.length)};
+}
+
 /* ---- 20-scene.js ---- */
 
 /* ================= scene: objects, representations, colours, picking ================= */
@@ -3380,16 +3688,20 @@ const opt={scheme:'chain',stick:1,sph:1,fog:.45,surfOp:1,hb:false,auto:true,mode
 let sData=new Float32Array(0), cData=new Float32Array(0), dData=new Float32Array(0), nS=0, nC=0, nD=0, drawMeshes=[];
 let dirty=true, stats={}, carbonCol=hex('#cbd5e1');
 
-function addObject(text,name){
-  const p=parsePDB(text);
-  if(!p.atoms.length) throw new Error('没有解析到 ATOM/HETATM 记录');
+/* add a finished structure (from any parser) to the scene */
+function addStructure(p,name){
+  if(!p||!p.atoms.length) throw new Error('没有解析到原子记录');
   const n=p.atoms.length;
   if(n>80000) throw new Error('原子数超过 80,000，建议先截取结构域');
-  let nm=(name||p.info.id||'结构').replace(/\.(pdb|ent|txt)$/i,'');
+  let total=n; for(const x of scene.objs) total+=x.atoms.length;
+  if(total>400000) throw new Error('场景里的原子总数超过 40 万，请先移除一些对象');
+  let nm=name||p.info.id||'结构';
+  for(let i=0;i<2;i++) nm=nm.replace(/\.(pdb|ent|txt|cif|mmcif|pdbqt|sdf|mol|mol2|mae|gz)$/i,'');
+  if(!nm) nm='结构';
   const base=nm; let k=2;
   while(scene.objs.some(o=>o.name===nm)) nm=base+' ('+(k++)+')';
   const o={name:nm,info:p.info,atoms:p.atoms,residues:p.residues,comps:p.comps,
-    bonds:computeBonds(p.atoms),hbonds:computeHBonds(p.atoms,p.residues),
+    bonds:p.bonds||computeBonds(p.atoms),hbonds:computeHBonds(p.atoms,p.residues),
     gid0:scene.gidNext,hidden:new Uint8Array(n),repOv:new Uint8Array(n),col:new Float32Array(n*3),colSet:new Uint8Array(n),
     visible:true,meshCache:new Map(),orig:null,chainCol:{},bmin:1e9,bmax:-1e9};
   scene.gidNext+=n;
@@ -3407,6 +3719,7 @@ function addObject(text,name){
   scene.objs.push(o);
   return o;
 }
+function addObject(text,name){ return addStructure(parseAny(text,name).models[0],name); }
 function removeObject(o){
   const i=scene.objs.indexOf(o); if(i<0) return;
   scene.objs.splice(i,1);
@@ -3480,7 +3793,7 @@ function rebuild(){
     for(let i=0;i<n;i++) rep[i]=effRep(o,i);
     for(let i=0;i<n;i++){
       const r=rep[i]; if(r!==2&&r!==4) continue;
-      const a=A[i]; S.push(a.x,a.y,a.z,r===4?EL[a.el].vdw*vr*(a.kind===3?.5:1):sr,g0+i);
+      const a=A[i]; S.push(a.x,a.y,a.z,r===4?elInfo(a.el).vdw*vr*(a.kind===3?.5:1):sr,g0+i);
     }
     for(const bd of o.bonds){
       const i=bd[0], j=bd[1], ri=rep[i], rj=rep[j];
@@ -3588,7 +3901,7 @@ function pick(cx,cy){
       const A=m.o.atoms, H=m.o.hidden;
       for(const ai of m.atoms){
         if(H[ai]) continue;
-        const a=A[ai], t=raySphere(o,d,a.x,a.y,a.z,EL[a.el].vdw);
+        const a=A[ai], t=raySphere(o,d,a.x,a.y,a.z,elInfo(a.el).vdw);
         if(t>0&&t<bt&&ok(t)){ bt=t; best=m.o.gid0+ai; }
       }
       continue;
@@ -4136,15 +4449,33 @@ async function fetchText(url){
   if(!r.ok) throw new Error('HTTP '+r.status);
   return await r.text();
 }
+/* parse a structure file in any supported format and add it to the scene.
+   PDB and mmCIF contribute their first model; docking-style files (PDBQT, SDF/MOL, MOL2, MAE) contribute every
+   molecule or pose as its own object (up to 50). Returns {o: first object, count, format, total, err}. */
 function loadText(text,name,fit){
-  const o=addObject(text,name);
-  scene.active=scene.objs.length-1;
+  const pr=parseAny(text,name);
+  if(!pr.models.length) throw new Error('没有解析到原子记录，请确认文件是 PDB / mmCIF / PDBQT / SDF / MOL2 / MAE 之一');
+  const base=name||pr.models[0].info.id||'结构';
+  const multi=pr.format!=='pdb'&&pr.format!=='cif', max=multi?50:1;
+  let first=null, count=0, err='';
+  for(let i=0;i<pr.models.length&&count<max;i++){
+    const m=pr.models[i];
+    let nm=base;
+    if(i>0) nm=(pr.format==='sdf'&&m.info.title&&m.info.title.length<=24)?m.info.title:base+'_'+(i+1);
+    try{ const o=addStructure(m,nm); count++; if(!first) first=o; }
+    catch(e){ if(!first) throw e; err=e.message; break; }
+  }
+  scene.active=scene.objs.indexOf(first);
   alignNew=true;
   rebuild(); refreshColors();
   if(fit) fitView(false);
   syncAllUI();
-  document.title=o.name+' · MolView';
-  return o;
+  document.title=first.name+' · MolView';
+  return {o:first,count,format:pr.format,total:pr.models.length,err};
+}
+function loadedMsg(r,label){
+  const more=r.total>1?'（共 '+r.total+' 个分子/构象'+(r.count<r.total?'，只载入前 '+r.count+' 个':'')+'）':'';
+  return '已载入 '+label+' · '+r.o.atoms.length+' 原子'+more;
 }
 async function loadPDB(id){
   id=(id||'').trim().toUpperCase();
@@ -4152,8 +4483,7 @@ async function loadPDB(id){
   busy('正在从 RCSB 下载 '+id+' …');
   try{
     const t=await fetchText('https://files.rcsb.org/download/'+id+'.pdb');
-    const o=loadText(t,id,!scene.objs.length);
-    toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok');
+    toast(loadedMsg(loadText(t,id,!scene.objs.length),id),'ok');
   }catch(e){ toast('载入 '+id+' 失败：'+e.message,'err',4200); }
   finally{ busy(''); }
 }
@@ -4170,27 +4500,29 @@ async function loadAF(acc){
     }catch(e){}
     if(!url) url='https://alphafold.ebi.ac.uk/files/AF-'+acc+'-F1-model_v6.pdb';
     const t=await fetchText(url);
-    const o=loadText(t,'AF-'+acc,!scene.objs.length);
-    toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok');
+    toast(loadedMsg(loadText(t,'AF-'+acc,!scene.objs.length),'AF-'+acc),'ok');
   }catch(e){ toast('载入 '+acc+' 失败：AlphaFold DB 没有这个登录号的预测结构（'+e.message+'）','err',4600); }
   finally{ busy(''); }
 }
-function readFiles(files){
+/* local files: plain text or gzip-compressed (the .gz variants offered by RCSB and others) */
+async function readFiles(files){
   for(const f of [...files]){
-    const r=new FileReader();
-    r.onload=()=>{
-      try{ const o=loadText(String(r.result),f.name,!scene.objs.length); toast('已载入 '+o.name+' · '+o.atoms.length+' 原子','ok'); }
-      catch(e){ toast(f.name+'：'+e.message,'err',4200); }
-    };
-    r.onerror=()=>toast('读取 '+f.name+' 失败','err');
-    r.readAsText(f);
+    try{
+      const buf=await f.arrayBuffer(), u8=new Uint8Array(buf);
+      let text;
+      if(u8.length>2&&u8[0]===0x1f&&u8[1]===0x8b){
+        if(typeof DecompressionStream==='undefined') throw new Error('这个浏览器不支持 gzip 解压，请先解压文件');
+        text=await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      } else text=new TextDecoder('utf-8').decode(buf);
+      toast(loadedMsg(loadText(text,f.name,!scene.objs.length),f.name),'ok',3600);
+    }catch(e){ toast(f.name+'：'+e.message,'err',4600); }
   }
 }
 async function demo2PTN(){
   busy('正在载入 2PTN 并与参考结构叠合 …');
   try{
     let o=scene.objs.find(x=>x.name.toUpperCase()==='2PTN');
-    if(!o){ o=loadText(await fetchText('https://files.rcsb.org/download/2PTN.pdb'),'2PTN',false); }
+    if(!o){ o=loadText(await fetchText('https://files.rcsb.org/download/2PTN.pdb'),'2PTN',false).o; }
     const ref=scene.objs.find(x=>x!==o&&polyChain(x));
     if(!ref) return toast('需要一个带 Cα 的参考对象','err');
     const res=alignObjects(ref,o);
@@ -4205,7 +4537,7 @@ async function demo2PTN(){
 /* ---------- object list ---------- */
 function syncObjUI(){
   const box=$('#objList'); box.textContent='';
-  if(!scene.objs.length){ box.innerHTML='<div class="empty">没有对象。拖入 PDB 文件，或用上方的 PDB ID / UniProt 载入。</div>'; return; }
+  if(!scene.objs.length){ box.innerHTML='<div class="empty">没有对象。拖入 PDB / CIF / PDBQT / SDF / MOL2 / MAE 文件，或用上方的 PDB ID / UniProt 载入。</div>'; return; }
   scene.objs.forEach((o,oi)=>{
     const el=document.createElement('div'); el.className='obj'+(oi===scene.active?' active':''); el.dataset.oi=oi;
     const head=document.createElement('div'); head.className='obj-head';
@@ -4703,7 +5035,7 @@ window.__mv={
   get stats(){ return stats; },
   get meshes(){ return drawMeshes; },
   get mats(){ return mats; },
-  api:{loadText,addObject,removeObject,rebuild,refreshColors,fitView,matrices,redraw:()=>{dirty=true},selApply,selEval,setSel,expandGid,clickAtom,setMode,setScheme,
+  api:{loadText,addObject,addStructure,parseAny,readFiles,removeObject,rebuild,refreshColors,fitView,matrices,redraw:()=>{dirty=true},selApply,selEval,setSel,expandGid,clickAtom,setMode,setScheme,
     selColor,selRainbow,selClearColor,selHide,selSetRep,nearLigand,ligandContacts,addMeasure,measText,alignObjects,resetAlign,
     composeShot,pick,project,slabSet,slabFreeze,slabPlanes,objOfGid,atomOfGid,sphereOf,syncAllUI}
 };
